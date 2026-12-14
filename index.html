@@ -205,14 +205,21 @@ async function loadPlaylists(){
   ui.busy=false;render();
 }
 async function buildDeck(){
-  const seen=new Set(),deck=[];
+  const seen=new Map();
   for(const id of ui.sel){
     const name=id==='liked'?'Lieblingssongs':((ui.playlists||[]).find(p=>p.id===id)||{}).name||id;
     let list;
     try{list=await all(id==='liked'?'/me/tracks?limit=50':`/playlists/${id}/items?limit=50`,toTrack)}
     catch(e){throw new Error(`„${name}“ ließ sich nicht laden (${e.message}). Spotify gibt Songs nur aus Playlists frei, die dir selbst gehören – kopiere die Songs ggf. in eine eigene Playlist.`)}
-    for(const t of list)if(!seen.has(t.id)&&t.dur>=(ui.snip+5)*1000){seen.add(t.id);deck.push(t)}
+    for(const t of list){
+      if(t.dur<(ui.snip+15)*1000)continue;
+      /* gleicher Song = gleicher Titel (ohne Remaster-/Live-/Edit-Zusätze) + gleicher Hauptinterpret */
+      const k=norm(t.title)+'|'+norm(t.a0||t.artist);
+      const old=seen.get(k);
+      if(!old||t.year<old.year)seen.set(k,t); /* bei Dopplern die älteste Version (meist das Original) behalten */
+    }
   }
+  const deck=[...seen.values()];
   for(let i=deck.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[deck[i],deck[j]]=[deck[j],deck[i]]}
   return deck;
 }
