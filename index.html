@@ -111,6 +111,7 @@ label.f{display:block;font-weight:600;font-size:14px;margin:12px 0 4px}
 .wa{background:#25d366;color:#08301a;border-radius:12px;padding:10px 14px;font-weight:700;text-decoration:none;min-height:44px;display:inline-grid;place-items:center}
 .cdbox{background:var(--acc);color:#fff;border-radius:16px;padding:12px 14px;margin:12px 0;text-align:center;font-weight:700}
 .cdbox b{display:block;font-family:"Archivo Black",Inter,sans-serif;font-weight:400;font-size:44px;line-height:1.05}
+.cdbox.pre{background:var(--card);color:var(--cink)}
 .cdbox.done{background:var(--ink);color:var(--cink)}
 .note{margin:8px 0}
 .opts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}.opts.dek{grid-template-columns:repeat(4,minmax(0,1fr))}
@@ -222,21 +223,41 @@ async function findDevices(){
   const d=ui.devices.find(d=>d.id===ui.device)||ui.devices.find(d=>d.is_active)||ui.devices[0];
   ui.device=d?d.id:null;LS.set('device',ui.device);
 }
-let tEnd=null,tTick=null,endAt=0;
-function stopTimers(){clearTimeout(tEnd);clearInterval(tTick);tEnd=tTick=null;if(typeof stopCd==='function')stopCd()}
+let tEnd=null,tTick=null,endAt=0,playTok=0;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+/* Spotify ignoriert position_ms beim Start auf Handys oft – darum danach gezielt springen und prüfen */
+async function startAt(uri,pos,tok){
+  const id=encodeURIComponent(ui.device),dev=ui.devices.find(d=>d.id===ui.device)||{};
+  const vol=dev.supports_volume&&dev.volume_percent>0?dev.volume_percent:null;
+  if(vol!=null)try{await api('/me/player/volume?volume_percent=0&device_id='+id,{method:'PUT'})}catch(e){}
+  try{
+    await api('/me/player/play?device_id='+id,{method:'PUT',body:JSON.stringify({uris:[uri],position_ms:pos})});
+    for(let k=0;k<5&&tok===playTok;k++){
+      await sleep(k?500:250);
+      try{await api('/me/player/seek?position_ms='+pos+'&device_id='+id,{method:'PUT'})}catch(e){}
+      await sleep(350);
+      const st=await api('/me/player').catch(()=>null);
+      if(st&&st.item&&st.item.uri===uri&&st.progress_ms>=pos-1500&&st.progress_ms<=pos+5000)break;
+    }
+  }finally{
+    if(vol!=null)try{await api('/me/player/volume?volume_percent='+vol+'&device_id='+id,{method:'PUT'})}catch(e){}
+  }
+}
+function stopTimers(){clearTimeout(tEnd);clearInterval(tTick);tEnd=tTick=null;if(typeof preI!=='undefined'&&preI){clearInterval(preI);preI=null;ui.pre=0}if(typeof stopCd==='function')stopCd()}
 async function playSnip(newPos,retry=true){
   const t=G.cur;if(!t)return;
-  if(newPos||G.pos==null){const max=Math.max(0,t.dur-G.snip*1000-3000);G.pos=Math.floor(Math.random()*max);save()}
-  stopTimers();ui.msg='';
+  if(newPos||G.pos==null){const lo=Math.min(10000,Math.max(0,t.dur-G.snip*1000-3000)),hi=Math.max(lo,t.dur-G.snip*1000-3000);G.pos=lo+Math.floor(Math.random()*(hi-lo));save()}
+  stopTimers();ui.msg='';const tok=++playTok;ui.loading=true;render();
   try{
     if(!ui.device)await findDevices();
     if(!ui.device){const e=new Error('');e.status=404;throw e}
-    await api('/me/player/play?device_id='+encodeURIComponent(ui.device),{method:'PUT',body:JSON.stringify({uris:[t.uri],position_ms:G.pos})});
+    await startAt(t.uri,G.pos,tok);
+    ui.loading=false;if(tok!==playTok)return;
     endAt=Date.now()+G.snip*1000;ui.playing=true;
     tEnd=setTimeout(snipEnd,G.snip*1000);tTick=setInterval(drawRing,200);
   }catch(e){
     if(e.status===404&&retry){ui.device=null;return playSnip(false,false)}
-    ui.playing=false;
+    ui.playing=false;ui.loading=false;
     ui.msg=e.status===404?'Dein Handy ist bei Spotify gerade nicht erreichbar. Öffne kurz die Spotify-App, komm zurück und tippe auf Play.':(e.status===403?'Spotify verweigert die Wiedergabe (Premium nötig bzw. Gerät nicht steuerbar).':e.message);
   }
   render();
@@ -249,7 +270,7 @@ function drawRing(){
   const el=document.getElementById('ring');if(!el)return;
   const left=Math.max(0,endAt-Date.now());const p=ui.playing?1-left/(G.snip*1000):0;
   el.style.setProperty('--p',p.toFixed(3));
-  const s=document.getElementById('secs');if(s)s.textContent=ui.playing?Math.ceil(left/1000)+' s':G.snip+' s Ausschnitt';
+  const s=document.getElementById('secs');if(s)s.textContent=ui.loading?'Springe an eine zufällige Stelle …':ui.playing?Math.ceil(left/1000)+' s':G.snip+' s Ausschnitt';
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&ui.playing&&Date.now()>=endAt)pause()});
 
@@ -347,7 +368,7 @@ function pubState(){
   if(!G||G.mode!=='bingo'||!mq)return;
   const rv=G.phase==='reveal';
   mq.publish('zeitstrahl-bingo/'+G.gid+'/state',JSON.stringify({v:2,names:G.names,lvl:G.level,seed:G.seed,r:G.r,phase:G.phase,cat:G.cat,
-    own:G.names.map((_,i)=>i===0?'dj':(G.claims[i]?hsh(G.claims[i]):null)),cdN:G.cdN||0,
+    own:G.names.map((_,i)=>i===0?'dj':(G.claims[i]?hsh(G.claims[i]):null)),cdN:G.cdN||0,preN:G.preN||0,
     truth:rv?{title:G.cur.title,artist:G.cur.artist,year:G.cur.year,label:truthLabel(G.cat,G.cur,G.bs)}:null,
     picked:G.picked,marks:G.marks,winners:G.winners}),{qos:1,retain:true});
 }
@@ -378,10 +399,10 @@ function spin(){
   hsave();
   if(G.cat==='bs'&&G.cur.n===1)mbType(G.cur.a0||G.cur.artist).then(v=>{if(G&&G.cur){G.bs=v;save()}});
   const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if(reduce){render();return playSnip(true)}
+  if(reduce){render();return startPre()}
   ui.spinning=true;render();
   let n=0;const iv=setInterval(()=>{const b=document.getElementById('catbox');const c=cats[n++%cats.length];if(b){b.style.background=CATS[c].c;b.querySelector('b').textContent=CATS[c].t}},110);
-  setTimeout(()=>{clearInterval(iv);ui.spinning=false;render();playSnip(true)},1600);
+  setTimeout(()=>{clearInterval(iv);ui.spinning=false;startPre()},1600);
 }
 function bReveal(){
   pause();G.phase='reveal';
@@ -403,6 +424,13 @@ function startCd(){
   stopCd();ui.cd=5;G.cdN=(G.cdN||0)+1;hsave();beep(false);render();
   cdI=setInterval(()=>{ui.cd--;if(ui.cd>0)beep(false);else{beep(true);clearInterval(cdI);cdI=null;ui.cdDone=true}render()},1000);
 }
+let preI=null;
+function startPre(){
+  clearInterval(preI);ui.pre=5;G.preN=(G.preN||0)+1;hsave();render();
+  preI=setInterval(()=>{ui.pre--;if(ui.pre<=0){clearInterval(preI);preI=null;ui.pre=0;playSnip(true)}else render()},1000);
+}
+function pStartPre(){clearInterval(PV.preI);PV.pre=5;PV.preI=setInterval(()=>{PV.pre--;if(PV.pre<=0)clearInterval(PV.preI);render()},1000)}
+const preBox=n=>n>0?`<div class="cdbox pre" role="status">Song startet in<b>${n}</b></div>`:'';
 function snipEnd(){pause();if(G&&G.mode==='bingo'&&G.phase==='listen')startCd()}
 function pStartCd(){clearInterval(PV.cdI);PV.cd=5;PV.cdDone=false;PV.cdI=setInterval(()=>{PV.cd--;if(PV.cd<=0){clearInterval(PV.cdI);PV.cdDone=true}render()},1000)}
 const cdBox=(n,done)=>n>0?`<div class="cdbox" role="status">Letzte Sekunden zum Schreiben<b>${n}</b></div>`:done?`<div class="cdbox done" role="status">Zeit um – Stifte weg!</div>`:'';
@@ -422,6 +450,9 @@ function onState(o){
   PV.st=o;
   if(PV.me!=null&&o.own&&!o.own[PV.me])pJoin();
   if(o.phase==='listen'&&PV.cdN!==undefined&&o.cdN!==PV.cdN)pStartCd();
+  if(o.phase==='listen'&&PV.preN!==undefined&&o.preN!==PV.preN)pStartPre();
+  if(o.phase!=='listen'){clearInterval(PV.preI);PV.pre=0}
+  PV.preN=o.preN;
   if(o.phase!=='listen'){clearInterval(PV.cdI);PV.cd=0;PV.cdDone=false}
   PV.cdN=o.cdN;
   render();
@@ -539,7 +570,7 @@ function vBingo(){
     dj=`<section class="stage">${catBox(G.cat,`<small>${esc(CATS[G.cat].d)}</small>`)}
     <div class="mys"><div class="ring" id="ring"><div class="disc ${ui.playing?'spin':''}"><button class="pp" data-act="toggle" aria-label="${ui.playing?'Pause':'Abspielen'}">${ui.playing?ICON.pause:ICON.play}</button></div></div><p class="secs" id="secs"></p></div>
     <div class="ctl"><button data-act="again">Nochmal</button><button data-act="other">Andere Stelle</button></div>
-    ${cdBox(ui.cd,ui.cdDone)}</section>`;
+    ${preBox(ui.pre)}${cdBox(ui.cd,ui.cdDone)}</section>`;
   }else{
     const t=G.cur;
     dj=`<section class="stage">${catBox(G.cat,`<div class="ans">${esc(truthLabel(G.cat,t,G.bs))}</div>`)}
@@ -568,10 +599,10 @@ function vCard(){
   const marks=s.marks[i]||[],picked=s.picked?s.picked[i]:null;
   let round='';
   if(s.phase==='idle')round=`<p class="mut" style="text-align:center">${s.r?'Gleich geht’s weiter – der DJ dreht die Discokugel.':'Warte auf den Start – der DJ dreht gleich die Discokugel.'}</p>`;
-  else if(s.phase==='listen')round=catBox(s.cat,`<small>${esc(CATS[s.cat].d)}</small>`)+cdBox(PV.cd,PV.cdDone)+noteBox(s.r);
+  else if(s.phase==='listen')round=catBox(s.cat,`<small>${esc(CATS[s.cat].d)}</small>`)+preBox(PV.pre)+cdBox(PV.cd,PV.cdDone)+noteBox(s.r);
   else round=catBox(s.cat,`<div class="ans">${esc(s.truth.label)}</div><small>${esc(s.truth.title)} – ${esc(s.truth.artist)} (${esc(s.truth.year)})</small>`)+noteBox(s.r)+markHint(picked);
   return head+`<h2>${esc(s.names[i])}</h2></section>${winBanner(s.names,s.winners||[])}${round}${cardGrid(s.seed,i,s.lvl,marks,s.phase==='reveal'?s.cat:null,picked)}
-  <section class="pane"><h2>So geht’s</h2><ol class="steps"><li>Der DJ dreht die Discokugel – sie zeigt die Kategorie.</li><li>Song hören (25 Sekunden), danach bleiben 5 Sekunden zum Aufschreiben.</li><li>Der DJ deckt auf. Lagst du richtig, tippst du ein leuchtendes Feld dieser Kategorie an – ehrlich bleiben!</li><li>Eine volle Reihe oder Spalte = Bingo! Das erkennt die App selbst.</li></ol>
+  <section class="pane"><h2>So geht’s</h2><ol class="steps"><li>Der DJ dreht die Discokugel – sie zeigt die Kategorie.</li><li>5 Sekunden Kategorie ansehen, dann 25 Sekunden Song, danach 5 Sekunden zum Aufschreiben.</li><li>Der DJ deckt auf. Lagst du richtig, tippst du ein leuchtendes Feld dieser Kategorie an – ehrlich bleiben!</li><li>Eine volle Reihe oder Spalte = Bingo! Das erkennt die App selbst.</li></ol>
   <p class="mut" style="font-size:14px">Bildschirm anlassen, damit du nichts verpasst.</p></section>`;
 }
 function render(){
