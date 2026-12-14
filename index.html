@@ -225,38 +225,44 @@ async function findDevices(){
 }
 let tEnd=null,tTick=null,endAt=0,playTok=0;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-/* Spotify ignoriert position_ms beim Start auf Handys oft – darum danach gezielt springen und prüfen */
-async function startAt(uri,pos,tok){
+/* Sauberer Start: Song stumm/pausiert laden, an die Zufallsstelle springen, erst dann hörbar fortsetzen */
+const newPos=t=>{const lo=Math.min(10000,Math.max(0,t.dur-G.snip*1000-3000)),hi=Math.max(lo,t.dur-G.snip*1000-3000);return lo+Math.floor(Math.random()*(hi-lo))};
+async function prepare(uri,pos,tok){
+  if(!ui.device)await findDevices();
+  if(!ui.device){const e=new Error('');e.status=404;throw e}
   const id=encodeURIComponent(ui.device),dev=ui.devices.find(d=>d.id===ui.device)||{};
   const vol=dev.supports_volume&&dev.volume_percent>0?dev.volume_percent:null;
   if(vol!=null)try{await api('/me/player/volume?volume_percent=0&device_id='+id,{method:'PUT'})}catch(e){}
   try{
     await api('/me/player/play?device_id='+id,{method:'PUT',body:JSON.stringify({uris:[uri],position_ms:pos})});
-    for(let k=0;k<5&&tok===playTok;k++){
-      await sleep(k?500:250);
-      try{await api('/me/player/seek?position_ms='+pos+'&device_id='+id,{method:'PUT'})}catch(e){}
-      await sleep(350);
+    try{await api('/me/player/pause?device_id='+id,{method:'PUT'})}catch(e){}
+    for(let k=0;k<6&&tok===playTok;k++){
+      await sleep(250);
       const st=await api('/me/player').catch(()=>null);
-      if(st&&st.item&&st.item.uri===uri&&st.progress_ms>=pos-1500&&st.progress_ms<=pos+5000)break;
+      const here=st&&st.item&&st.item.uri===uri;
+      if(here&&!st.is_playing&&Math.abs(st.progress_ms-pos)<1500)return;
+      if(here&&st.is_playing)try{await api('/me/player/pause?device_id='+id,{method:'PUT'})}catch(e){}
+      if(here)try{await api('/me/player/seek?position_ms='+pos+'&device_id='+id,{method:'PUT'})}catch(e){}
     }
   }finally{
     if(vol!=null)try{await api('/me/player/volume?volume_percent='+vol+'&device_id='+id,{method:'PUT'})}catch(e){}
   }
 }
-function stopTimers(){clearTimeout(tEnd);clearInterval(tTick);tEnd=tTick=null;if(typeof preI!=='undefined'&&preI){clearInterval(preI);preI=null;ui.pre=0}if(typeof stopCd==='function')stopCd()}
-async function playSnip(newPos,retry=true){
+async function playSnip(fresh,retry=true,ready=null){
   const t=G.cur;if(!t)return;
-  if(newPos||G.pos==null){const lo=Math.min(10000,Math.max(0,t.dur-G.snip*1000-3000)),hi=Math.max(lo,t.dur-G.snip*1000-3000);G.pos=lo+Math.floor(Math.random()*(hi-lo));save()}
-  stopTimers();ui.msg='';const tok=++playTok;ui.loading=true;render();
+  let tok;
+  if(ready){tok=ready.tok}
+  else{if(fresh||G.pos==null){G.pos=newPos(t);save()}stopTimers();tok=++playTok}
+  ui.msg='';ui.loading=true;render();
   try{
-    if(!ui.device)await findDevices();
-    if(!ui.device){const e=new Error('');e.status=404;throw e}
-    await startAt(t.uri,G.pos,tok);
-    ui.loading=false;if(tok!==playTok)return;
+    if(ready){const r=await ready.prep;if(r instanceof Error)throw r}else await prepare(t.uri,G.pos,tok);
+    if(tok!==playTok){ui.loading=false;return}
+    await api('/me/player/play?device_id='+encodeURIComponent(ui.device),{method:'PUT'});
+    ui.loading=false;
     endAt=Date.now()+G.snip*1000;ui.playing=true;
     tEnd=setTimeout(snipEnd,G.snip*1000);tTick=setInterval(drawRing,200);
   }catch(e){
-    if(e.status===404&&retry){ui.device=null;return playSnip(false,false)}
+    if(e.status===404&&retry){ui.device=null;ui.loading=false;return playSnip(false,false)}
     ui.playing=false;ui.loading=false;
     ui.msg=e.status===404?'Dein Handy ist bei Spotify gerade nicht erreichbar. Öffne kurz die Spotify-App, komm zurück und tippe auf Play.':(e.status===403?'Spotify verweigert die Wiedergabe (Premium nötig bzw. Gerät nicht steuerbar).':e.message);
   }
@@ -270,7 +276,7 @@ function drawRing(){
   const el=document.getElementById('ring');if(!el)return;
   const left=Math.max(0,endAt-Date.now());const p=ui.playing?1-left/(G.snip*1000):0;
   el.style.setProperty('--p',p.toFixed(3));
-  const s=document.getElementById('secs');if(s)s.textContent=ui.loading?'Springe an eine zufällige Stelle …':ui.playing?Math.ceil(left/1000)+' s':G.snip+' s Ausschnitt';
+  const s=document.getElementById('secs');if(s)s.textContent=ui.loading?'Lädt …':ui.playing?Math.ceil(left/1000)+' s':G.snip+' s Ausschnitt';
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&ui.playing&&Date.now()>=endAt)pause()});
 
@@ -426,8 +432,9 @@ function startCd(){
 }
 let preI=null;
 function startPre(){
-  clearInterval(preI);ui.pre=5;G.preN=(G.preN||0)+1;hsave();render();
-  preI=setInterval(()=>{ui.pre--;if(ui.pre<=0){clearInterval(preI);preI=null;ui.pre=0;playSnip(true)}else render()},1000);
+  clearInterval(preI);ui.pre=5;G.preN=(G.preN||0)+1;G.pos=newPos(G.cur);hsave();render();
+  const tok=++playTok,prep=prepare(G.cur.uri,G.pos,tok).catch(e=>e);
+  preI=setInterval(()=>{ui.pre--;if(ui.pre<=0){clearInterval(preI);preI=null;ui.pre=0;playSnip(false,true,{tok,prep})}else render()},1000);
 }
 function pStartPre(){clearInterval(PV.preI);PV.pre=5;PV.preI=setInterval(()=>{PV.pre--;if(PV.pre<=0)clearInterval(PV.preI);render()},1000)}
 const preBox=n=>n>0?`<div class="cdbox pre" role="status">Song startet in<b>${n}</b></div>`:'';
