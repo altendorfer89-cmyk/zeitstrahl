@@ -109,11 +109,24 @@ label.f{display:block;font-weight:600;font-size:14px;margin:12px 0 4px}
 .share{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
 .share span{flex:1;font-weight:600}
 .wa{background:#25d366;color:#08301a;border-radius:12px;padding:10px 14px;font-weight:700;text-decoration:none;min-height:44px;display:inline-grid;place-items:center}
+.cdbox{background:var(--acc);color:#fff;border-radius:16px;padding:12px 14px;margin:12px 0;text-align:center;font-weight:700}
+.cdbox b{display:block;font-family:"Archivo Black",Inter,sans-serif;font-weight:400;font-size:44px;line-height:1.05}
+.cdbox.done{background:var(--ink);color:var(--cink)}
+.note{margin:8px 0}
+.opts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}.opts.dek{grid-template-columns:repeat(4,minmax(0,1fr))}
+.opt{background:var(--ink);color:var(--cink);min-height:52px}
+.abox,.locked,.devno{background:var(--bg2);border-radius:16px;padding:14px;margin:8px 0}
+.locked{text-align:center}.locked small{display:block;color:var(--mut);margin-top:2px}
+.devok{color:var(--ok);font-weight:600;margin:6px 0}
+.bgrid.picking .cell:not(.pick):not(.x){opacity:.3}
+.cell.pick{outline:4px solid #fff;outline-offset:1px;animation:pulse .9s ease-in-out infinite alternate}
+@keyframes pulse{to{transform:scale(.9)}}
 details.pane summary{font-weight:700;font-size:18px;cursor:pointer;min-height:32px}
 .hist{font-size:14px;padding:6px 0;border-bottom:1px solid var(--line)}
 .legend{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.legend span{border-radius:99px;padding:4px 10px;color:var(--cink);font-size:13px;font-weight:700}
 </style>
 
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.16.1/dist/mqtt.min.js"></script>
 <script>
 {
 const $=s=>document.querySelector(s);
@@ -128,7 +141,7 @@ let auth=LS.get('auth',null);
 let clientId=LS.get('cid','');
 let G=LS.get('game',null);
 let years=LS.get('years',{});
-const ui={msg:'',busy:false,playlists:null,sel:LS.get('sel',[]),players:LS.get('players',['Spieler 1','Spieler 2']),target:LS.get('target',10),snip:LS.get('snip',25),devices:[],device:LS.get('device',null),playing:false,menu:false,confirmEnd:false,copied:false,mode:LS.get('mode','zeit'),level:LS.get('level','e'),spinning:false};
+const ui={msg:'',busy:false,playlists:null,sel:LS.get('sel',[]),players:LS.get('players',['Spieler 1','Spieler 2']),target:LS.get('target',10),snip:LS.get('snip',25),devices:[],device:LS.get('device',null),playing:false,menu:false,confirmEnd:false,copied:false,mode:LS.get('mode','zeit'),host:LS.get('host',''),level:LS.get('level','e'),spinning:false};
 const BASE=location.origin+location.pathname;
 const CATS={
   bs:{t:'Band oder Solo?',s:'Band oder Solo',d:'Kollaborationen und Duette zählen als Band.',c:'#ff5a4e'},
@@ -183,7 +196,7 @@ async function api(path,opt={},retry=true){
 async function all(url,map){const out=[];while(url){const j=await api(url);out.push(...(j.items||[]).map(map).filter(Boolean));url=j.next}return out}
 const toTrack=it=>{const t=it&&(it.item||it.track);if(!t||t.type!=='track'||t.is_local||!t.album||!t.id)return null;
   const y=years[t.id]??parseInt(t.album.release_date,10);if(!y)return null;
-  return{id:t.id,uri:t.uri,title:t.name,artist:(t.artists||[]).map(a=>a.name).join(', '),n:(t.artists||[]).length,year:y,dur:t.duration_ms||0}};
+  return{id:t.id,uri:t.uri,title:t.name,artist:(t.artists||[]).map(a=>a.name).join(', '),as:(t.artists||[]).map(a=>a.name),a0:((t.artists||[])[0]||{}).name,n:(t.artists||[]).length,year:y,dur:t.duration_ms||0}};
 async function loadPlaylists(){
   ui.busy=true;render();
   try{ui.playlists=await all('/me/playlists?limit=50',p=>p&&{id:p.id,name:p.name,n:((p.items||p.tracks)||{}).total});await findDevices()}
@@ -205,14 +218,12 @@ async function buildDeck(){
 
 /* ---------- Geräte & Wiedergabe ---------- */
 async function findDevices(){
-  const j=await api('/me/player/devices');ui.devices=(j&&j.devices)||[];
-  const keep=ui.devices.find(d=>d.id===ui.device);
-  const ph=ui.devices.filter(d=>d.type==='Smartphone');
-  const d=keep||ph.find(d=>d.is_active)||ph[0]||ui.devices.find(d=>d.is_active)||ui.devices[0];
+  const j=await api('/me/player/devices');ui.devices=((j&&j.devices)||[]).filter(d=>d.type==='Smartphone');
+  const d=ui.devices.find(d=>d.id===ui.device)||ui.devices.find(d=>d.is_active)||ui.devices[0];
   ui.device=d?d.id:null;LS.set('device',ui.device);
 }
 let tEnd=null,tTick=null,endAt=0;
-function stopTimers(){clearTimeout(tEnd);clearInterval(tTick);tEnd=tTick=null}
+function stopTimers(){clearTimeout(tEnd);clearInterval(tTick);tEnd=tTick=null;if(typeof stopCd==='function')stopCd()}
 async function playSnip(newPos,retry=true){
   const t=G.cur;if(!t)return;
   if(newPos||G.pos==null){const max=Math.max(0,t.dur-G.snip*1000-3000);G.pos=Math.floor(Math.random()*max);save()}
@@ -222,11 +233,11 @@ async function playSnip(newPos,retry=true){
     if(!ui.device){const e=new Error('');e.status=404;throw e}
     await api('/me/player/play?device_id='+encodeURIComponent(ui.device),{method:'PUT',body:JSON.stringify({uris:[t.uri],position_ms:G.pos})});
     endAt=Date.now()+G.snip*1000;ui.playing=true;
-    tEnd=setTimeout(pause,G.snip*1000);tTick=setInterval(drawRing,200);
+    tEnd=setTimeout(snipEnd,G.snip*1000);tTick=setInterval(drawRing,200);
   }catch(e){
     if(e.status===404&&retry){ui.device=null;return playSnip(false,false)}
     ui.playing=false;
-    ui.msg=e.status===404?'Kein Spotify-Gerät gefunden. Öffne kurz die Spotify-App, starte irgendeinen Song, pausiere ihn und komm zurück – dann auf Play tippen.':(e.status===403?'Spotify verweigert die Wiedergabe (Premium nötig bzw. Gerät nicht steuerbar).':e.message);
+    ui.msg=e.status===404?'Dein Handy ist bei Spotify gerade nicht erreichbar. Öffne kurz die Spotify-App, komm zurück und tippe auf Play.':(e.status===403?'Spotify verweigert die Wiedergabe (Premium nötig bzw. Gerät nicht steuerbar).':e.message);
   }
   render();
 }
@@ -247,15 +258,18 @@ const sortIn=(cards,c)=>{cards.push(c);cards.sort((a,b)=>a.year-b.year)};
 const fits=(cards,slot,y)=>(slot===0||cards[slot-1].year<=y)&&(slot===cards.length||y<=cards[slot].year);
 async function startGame(){
   const names=ui.players.map(s=>s.trim()).filter(Boolean);
-  if(!names.length){ui.msg='Mindestens ein Spieler, bitte.';return render()}
+  if(!names.length){ui.msg=ui.mode==='bingo'?'Mindestens ein Mitspieler, bitte.':'Mindestens ein Spieler, bitte.';return render()}
   if(!ui.sel.length){ui.msg='Wähle mindestens eine Playlist.';return render()}
   ui.busy=true;ui.msg='';render();
   try{
     const deck=await buildDeck();
     if(deck.length<names.length+5)throw new Error('Zu wenige spielbare Songs gefunden ('+deck.length+').');
     if(ui.mode==='bingo'){
-      G={mode:'bingo',gid:Math.random().toString(36).slice(2,8),seed:Math.floor(Math.random()*1e9),level:ui.level,names,deck,phase:'spin',cur:null,cat:null,pos:null,hist:[],snip:ui.snip};
-      save();ui.busy=false;return render();
+      const host=ui.host.trim();if(!host)throw new Error('Bitte deinen Namen als DJ eintragen.');
+      const all=[host,...names];
+      const gid=Array.from(crypto.getRandomValues(new Uint8Array(10)),x=>x.toString(36).padStart(2,'0')).join('').slice(0,16);
+      G={mode:'bingo',gid,seed:Math.floor(Math.random()*1e9),level:ui.level,names:all,deck,snip:ui.snip,r:0,phase:'idle',cat:null,cur:null,pos:null,ans:[],res:[],picked:[],marks:all.map(()=>[]),claims:{},bs:null,winners:[],hist:[]};
+      save();connect(gid,'host');ui.busy=false;return render();
     }
     const players=names.map(n=>({name:n,cards:[deck.pop()]}));
     G={players,turn:0,deck,phase:'draw',cur:null,slot:null,pos:null,res:null,target:ui.target,snip:ui.snip};save();
@@ -288,7 +302,7 @@ function finish(w){
   G.winner=w.name;G.phase='win';save();render();
 }
 
-/* ---------- Bingo ---------- */
+/* ---------- Bingo: Karten & Prüfung ---------- */
 const rng=s=>()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
 function makeGrid(seed){
   const r=rng(seed),g=Array(25).fill(-1);
@@ -297,34 +311,121 @@ function makeGrid(seed){
   const go=i=>{if(i===25)return true;for(const c of sh([0,1,2,3,4])){if(ok(i,c)){g[i]=c;if(go(i+1))return true;g[i]=-1}}return false};
   go(0);return g;
 }
-const enc=o=>btoa(unescape(encodeURIComponent(JSON.stringify(o)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-const dec=s=>JSON.parse(decodeURIComponent(escape(atob(s.replace(/-/g,'+').replace(/_/g,'/')))));
-const cardLink=i=>BASE+'#bingo='+enc({g:G.gid,s:G.seed,l:G.level,p:G.names})+(i!=null?'&i='+i:'');
-const waLink=(text)=>'https://wa.me/?text='+encodeURIComponent(text);
-function parseCard(){
-  const h=location.hash;if(!h.startsWith('#bingo='))return null;
-  const [d,i]=h.slice(7).split('&i=');
-  try{const o=dec(d);return{...o,i:i!=null&&i!==''?+i:null}}catch(e){return{bad:true}}
-}
+const gridOf=(seed,i)=>makeGrid(seed+i*7919);
 const lines=()=>{const L=[],r=[0,1,2,3,4];for(let k=0;k<5;k++){L.push(r.map(x=>k*5+x));L.push(r.map(x=>x*5+k))}return L};
+const winLines=m=>lines().filter(L=>L.every(x=>m.includes(x)));
+const hsh=s=>{let x=5381;for(const c of String(s))x=((x*33)^c.charCodeAt(0))>>>0;return x.toString(36)};
+const norm=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/\s[-–]\s.*$/,' ').replace(/\(.*?\)|\[.*?\]/g,' ').replace(/\b(feat|ft|featuring)\b.*$/,' ').replace(/&/g,' and ').replace(/ß/g,'ss').replace(/[^a-z0-9]+/g,' ').replace(/^the /,'').trim();
+function truthLabel(cat,t,bs){
+  const y=t.year;
+  return {bs:t.n>1?'Band (Kollaboration)':bs==='band'?'Band':bs==='solo'?'Solo':t.artist+' – Band oder Solo? Entscheidet selbst',v2k:y<2000?'Vor 2000':'Ab 2000',
+    j4:y+' (gilt: '+(y-4)+'–'+(y+4)+')',j2:y+' (gilt: '+(y-2)+'–'+(y+2)+')',dek:Math.floor(y/10)*10+'er',tit:t.title,int:t.artist,jx:String(y)}[cat];
+}
+async function mbType(name){
+  try{const r=await fetch('https://musicbrainz.org/ws/2/artist/?fmt=json&limit=5&query='+encodeURIComponent('artist:"'+name+'"'));
+    const j=await r.json();const a=(j.artists||[]).find(x=>x.score>=90&&norm(x.name)===norm(name));
+    if(!a||!a.type)return null;return ['Group','Orchestra','Choir'].includes(a.type)?'band':a.type==='Person'?'solo':null}catch(e){return null}
+}
+
+/* ---------- Bingo: Verbindung (MQTT) ---------- */
+const BROKER='wss://broker.hivemq.com:8884/mqtt';
+let mq=null;ui.net='off';
+function connect(gid,role){
+  if(mq){try{mq.end(true)}catch(e){}mq=null}
+  if(!window.mqtt){ui.net='fail';return}
+  const base='zeitstrahl-bingo/'+gid;
+  mq=mqtt.connect(BROKER,{clientId:'zs'+Math.random().toString(36).slice(2,12),keepalive:30,reconnectPeriod:2000,connectTimeout:15000,clean:true});
+  ui.net='wait';
+  mq.on('connect',()=>{ui.net='on';mq.subscribe(base+(role==='host'?'/in':'/state'),{qos:1});if(role==='host')pubState();else pJoin();render()});
+  mq.on('close',()=>{if(ui.net==='on'){ui.net='wait';render()}});
+  mq.on('message',(t,m)=>{let o;try{o=JSON.parse(m.toString())}catch(e){return}if(role==='host')onIn(o);else onState(o)});
+}
+const pubIn=o=>{if(mq&&PV.gid)mq.publish('zeitstrahl-bingo/'+PV.gid+'/in',JSON.stringify(o),{qos:1})};
+
+/* ---------- Bingo: Host ---------- */
+function pubState(){
+  if(!G||G.mode!=='bingo'||!mq)return;
+  const rv=G.phase==='reveal';
+  mq.publish('zeitstrahl-bingo/'+G.gid+'/state',JSON.stringify({v:2,names:G.names,lvl:G.level,seed:G.seed,r:G.r,phase:G.phase,cat:G.cat,
+    own:G.names.map((_,i)=>i===0?'dj':(G.claims[i]?hsh(G.claims[i]):null)),cdN:G.cdN||0,
+    truth:rv?{title:G.cur.title,artist:G.cur.artist,year:G.cur.year,label:truthLabel(G.cat,G.cur,G.bs)}:null,
+    picked:G.picked,marks:G.marks,winners:G.winners}),{qos:1,retain:true});
+}
+const hsave=()=>{save();pubState()};
+function onIn(o){
+  if(!G||G.mode!=='bingo'||typeof o!=='object')return;
+  const i=+o.i;if(!(i>0&&i<G.names.length)||typeof o.d!=='string')return;
+  if(o.k==='join'){if(!G.claims[i]){G.claims[i]=o.d;hsave();render()}else pubState();return}
+  if(G.claims[i]!==o.d)return;
+  if(o.k==='mark'||o.k==='unmark')doMark(i,+o.c,o.r,o.k==='unmark');
+}
+function doMark(i,c,r,un){
+  if(G.phase!=='reveal'||r!==G.r)return;
+  if(un){if(G.picked[i]!==c)return;G.marks[i]=G.marks[i].filter(x=>x!==c);G.picked[i]=null;if(!winLines(G.marks[i]).length)G.winners=G.winners.filter(w=>w!==i)}
+  else{
+    if(G.picked[i]!=null||G.marks[i].includes(c))return;
+    if(LEVELS[G.level].c[gridOf(G.seed,i)[c]]!==G.cat)return;
+    G.marks[i].push(c);G.picked[i]=c;
+    if(winLines(G.marks[i]).length&&!G.winners.includes(i))G.winners.push(i);
+  }
+  hsave();render();
+}
 function spin(){
   if(!G.deck.length){ui.msg='Alle Songs sind gespielt.';return render()}
+  if(!ui.device){ui.msg='Dein Handy ist noch nicht als Spotify-Gerät bereit – siehe Hinweis unten.';return render()}
   const cats=LEVELS[G.level].c;
-  G.cat=cats[Math.floor(Math.random()*cats.length)];G.cur=G.deck.pop();G.pos=null;G.phase='listen';save();
+  G.r++;G.cat=cats[Math.floor(Math.random()*cats.length)];G.cur=G.deck.pop();G.pos=null;G.picked=[];G.bs=null;G.phase='listen';
+  hsave();
+  if(G.cat==='bs'&&G.cur.n===1)mbType(G.cur.a0||G.cur.artist).then(v=>{if(G&&G.cur){G.bs=v;save()}});
   const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
   if(reduce){render();return playSnip(true)}
   ui.spinning=true;render();
-  let n=0;const el=()=>document.getElementById('catbox');
-  const iv=setInterval(()=>{const c=cats[n++%cats.length];const b=el();if(b){b.style.background=CATS[c].c;b.querySelector('b').textContent=CATS[c].t}},110);
+  let n=0;const iv=setInterval(()=>{const b=document.getElementById('catbox');const c=cats[n++%cats.length];if(b){b.style.background=CATS[c].c;b.querySelector('b').textContent=CATS[c].t}},110);
   setTimeout(()=>{clearInterval(iv);ui.spinning=false;render();playSnip(true)},1600);
 }
-function answer(c,t){
-  const y=t.year,dk=Math.floor(y/10)*10;
-  return {bs:t.n>1?'Band (Kollaboration: '+t.artist+')':t.artist+' – Band oder Solo?',v2k:y<2000?'Vor 2000 ('+y+')':'Ab 2000 ('+y+')',
-    j4:y+' (richtig: '+(y-4)+'–'+(y+4)+')',j2:y+' (richtig: '+(y-2)+'–'+(y+2)+')',dek:dk+'er ('+y+')',tit:t.title,int:t.artist,jx:String(y)}[c];
+function bReveal(){
+  pause();G.phase='reveal';
+  G.hist.unshift({r:G.r,title:G.cur.title,artist:G.cur.artist,year:G.cur.year,cat:G.cat});
+  hsave();render();window.scrollTo(0,0);
 }
-function bReveal(){pause();G.phase='reveal';G.hist.unshift({title:G.cur.title,artist:G.cur.artist,year:G.cur.year,cat:G.cat});save();render();window.scrollTo(0,0)}
-function bFix(y){if(!y||y<1900||y>2100)return;G.cur.year=y;years[G.cur.id]=y;LS.set('years',years);if(G.hist[0])G.hist[0].year=y;save();render()}
+function bNext(){G.phase='idle';G.cur=null;G.cat=null;G.picked=[];hsave();render();window.scrollTo(0,0)}
+const cardLink=i=>BASE+'#bingo='+G.gid+(i!=null?'&i='+i:'');
+const waLink=t=>'https://wa.me/?text='+encodeURIComponent(t);
+
+/* ---------- Countdown ---------- */
+let ac=null,cdI=null;
+function unlockAudio(){try{ac=ac||new(window.AudioContext||window.webkitAudioContext)();if(ac.state==='suspended')ac.resume()}catch(e){}}
+function beep(last){if(!ac)return;try{const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime,len=last?0.5:0.12;
+  o.type='sine';o.frequency.value=last?660:880;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(last?0.08:0.045,t+0.01);g.gain.exponentialRampToValueAtTime(0.0001,t+len);
+  o.connect(g);g.connect(ac.destination);o.start(t);o.stop(t+len+0.05)}catch(e){}}
+function stopCd(){clearInterval(cdI);cdI=null;ui.cd=0;ui.cdDone=false}
+function startCd(){
+  stopCd();ui.cd=5;G.cdN=(G.cdN||0)+1;hsave();beep(false);render();
+  cdI=setInterval(()=>{ui.cd--;if(ui.cd>0)beep(false);else{beep(true);clearInterval(cdI);cdI=null;ui.cdDone=true}render()},1000);
+}
+function snipEnd(){pause();if(G&&G.mode==='bingo'&&G.phase==='listen')startCd()}
+function pStartCd(){clearInterval(PV.cdI);PV.cd=5;PV.cdDone=false;PV.cdI=setInterval(()=>{PV.cd--;if(PV.cd<=0){clearInterval(PV.cdI);PV.cdDone=true}render()},1000)}
+const cdBox=(n,done)=>n>0?`<div class="cdbox" role="status">Letzte Sekunden zum Schreiben<b>${n}</b></div>`:done?`<div class="cdbox done" role="status">Zeit um – Stifte weg!</div>`:'';
+
+/* ---------- Bingo: Mitspieler ---------- */
+const PV={gid:null,st:null,me:null};
+const myDev=(()=>{let d=LS.get('dev',null);if(!d){d=Array.from(crypto.getRandomValues(new Uint8Array(12)),x=>x.toString(16).padStart(2,'0')).join('');LS.set('dev',d)}return d})();
+function parseCard(){
+  const h=location.hash;if(!h.startsWith('#bingo='))return null;
+  const [g,i]=h.slice(7).split('&i=');
+  return{gid:g.replace(/[^a-z0-9]/gi,''),i:i!=null&&i!==''?+i:null};
+}
+function pJoin(){if(PV.me!=null&&mq&&ui.net==='on')pubIn({k:'join',i:PV.me,d:myDev})}
+function onState(o){
+  if(o&&o.ended){PV.st={ended:true};return render()}
+  if(!o||typeof o!=='object'||!Array.isArray(o.names))return;
+  PV.st=o;
+  if(PV.me!=null&&o.own&&!o.own[PV.me])pJoin();
+  if(o.phase==='listen'&&PV.cdN!==undefined&&o.cdN!==PV.cdN)pStartCd();
+  if(o.phase!=='listen'){clearInterval(PV.cdI);PV.cd=0;PV.cdDone=false}
+  PV.cdN=o.cdN;
+  render();
+}
 
 /* ---------- Ansichten ---------- */
 const msg=()=>ui.msg?`<div class="msg" role="alert">${esc(ui.msg)}</div>`:'';
@@ -344,9 +445,10 @@ function vLobby(){
   const bingo=ui.mode==='bingo';
   return `<section class="hero" style="padding-top:12px"><h1>Neues Spiel</h1></section>${msg()}
   <div class="mode"><button class="${bingo?'':'on'}" data-act="mode" data-m="zeit">Zeitstrahl</button><button class="${bingo?'on':''}" data-act="mode" data-m="bingo">Bingo</button></div>
-  <p class="mut" style="font-size:14px;margin:6px 0 0">${bingo?'Du bist DJ: Dein Handy dreht die Discokugel und spielt die Songs. Jeder Mitspieler bekommt seine Bingokarte per WhatsApp-Link aufs eigene Handy.':'Reihum ordnet jeder Songs in seinen Zeitstrahl ein. Ein Handy für alle.'}</p>
+  <p class="mut" style="font-size:14px;margin:6px 0 0">${bingo?'Du bist DJ und spielst mit: Dein Handy dreht die Discokugel und spielt die Songs. Jeder Mitspieler bekommt seine Bingokarte per WhatsApp-Link und kreuzt dort selbst an.':'Reihum ordnet jeder Songs in seinen Zeitstrahl ein. Ein Handy für alle.'}</p>
   ${bingo?`<section class="pane"><h2>Schwierigkeit</h2><div class="mode">${Object.entries(LEVELS).map(([k,v])=>`<button class="${ui.level===k?'on':''}" data-act="level" data-l="${k}">${v.n}</button>`).join('')}</div>
   <div class="legend">${LEVELS[ui.level].c.map(c=>`<span style="background:${CATS[c].c}">${esc(CATS[c].t)}</span>`).join('')}</div></section>`:''}
+  ${bingo?`<section class="pane"><h2>Du (DJ)</h2><input id="hn" value="${esc(ui.host)}" placeholder="Dein Name" aria-label="Dein Name"><p class="mut" style="font-size:14px;margin:6px 0 0">Du spielst mit – deine Karte siehst du direkt auf deinem Spielbildschirm.</p></section>`:''}
   <section class="pane"><h2>${bingo?'Mitspieler (bekommen je eine Karte)':'Spieler'}</h2>${ui.players.map((p,i)=>`<div class="row"><input data-pl="${i}" value="${esc(p)}" aria-label="Spieler ${i+1}"><button data-act="rmp" data-i="${i}" aria-label="Entfernen">✕</button></div>`).join('')}
   <button data-act="addp">+ Spieler</button>
   <div class="grid2">${bingo?'':`<div><label class="f" for="tg">Karten zum Sieg</label><input id="tg" type="number" min="3" max="30" value="${ui.target}"></div>`}
@@ -355,8 +457,7 @@ function vLobby(){
   ${pls.map(p=>`<label class="pl"><input type="checkbox" data-sel="${esc(p.id)}" ${ui.sel.includes(p.id)?'checked':''}><span>${esc(p.name)}</span><small class="mut">${esc(p.n??'')}</small></label>`).join('')}
   <p class="mut" style="font-size:14px">Nur eigene Playlists funktionieren. Tipp: Songs aus einer fremden Playlist in eine eigene kopieren.</p>
   <button data-act="reload">Playlists neu laden</button></section>
-  <section class="pane"><h2>Abspielgerät</h2>
-  ${devPicker()}</section>
+  <section class="pane"><h2>Musik</h2>${devStatus()}</section>
   <div class="dock"><div><button class="big" data-act="start" ${ui.busy?'disabled':''}>${ui.busy?'Lädt …':'Spiel starten'}</button>
   <p style="text-align:center;margin:6px 0 0"><button data-act="logout" style="min-height:36px;background:none;color:var(--mut);font-weight:600">Von Spotify abmelden</button></p></div></div>`;
 }
@@ -373,7 +474,7 @@ function timeline(p,slots,hl){
 function top(){
   return `<header class="top"><div class="chips">${G.players.map((p,i)=>`<span class="chip ${i===G.turn&&G.phase!=='win'?'on':''}">${esc(p.name)} · ${p.cards.length}/${G.target}</span>`).join('')}</div>
   <button data-act="menu" aria-label="Menü" style="min-height:44px">⋯</button></header>
-  ${ui.menu?`<section class="pane" style="margin:0 0 12px"><h2>Abspielgerät</h2>${devPicker()}<p></p><button class="alt" data-act="end">${ui.confirmEnd?'Wirklich beenden?':'Spiel beenden'}</button></section>`:''}${msg()}`;
+  ${ui.menu?`<div class="menu"><button class="alt" data-act="end">${ui.confirmEnd?'Wirklich beenden?':'Spiel beenden'}</button></div>`:''}${msg()}`;
 }
 function vGame(){
   const p=P();
@@ -401,75 +502,92 @@ function vWin(){
   ${G.players.map(p=>`<section class="pane"><h2>${esc(p.name)} · ${p.cards.length} Karten</h2><div class="tl">${p.cards.map(c=>card(c)).join('')}</div></section>`).join('')}
   <div class="dock"><div><button class="big" data-act="new">Neues Spiel</button></div></div>`;
 }
-const DT={Smartphone:'Handy',Computer:'Computer',Speaker:'Lautsprecher',TV:'Fernseher',Tablet:'Tablet',CastVideo:'Chromecast',CastAudio:'Chromecast',GameConsole:'Konsole',Automobile:'Auto'};
-function devPicker(){
-  const cur=ui.devices.find(d=>d.id===ui.device);
-  return `${ui.devices.length?ui.devices.map(d=>`<button class="share" data-act="pickdev" data-id="${esc(d.id)}" style="width:100%;background:${d.id===ui.device?'var(--card)':'var(--line)'};color:${d.id===ui.device?'var(--cink)':'var(--ink)'};border-radius:12px;margin-bottom:6px;padding:10px 14px;text-align:left"><span>${esc(d.name)}</span><small>${esc(DT[d.type]||d.type)}${d.is_active?' · aktiv':''}${d.id===ui.device?' ✓':''}</small></button>`).join(''):''}
-  ${!ui.devices.some(d=>d.type==='Smartphone')?'<p class="mut" style="font-size:14px">Dein Handy fehlt? Öffne die Spotify-App auf dem Handy, spiel kurz etwas ab, pausiere und tippe dann auf „Geräte suchen“.</p>':''}
-  ${ui.devices.length&&!cur?'<p class="mut" style="font-size:14px">Bitte ein Gerät antippen.</p>':''}
-  <button data-act="dev">Geräte suchen</button>`;
+function devStatus(){
+  const d=ui.devices.find(x=>x.id===ui.device);
+  if(d)return `<p class="devok">Musik läuft auf deinem Handy: <b>${esc(d.name)}</b></p>`;
+  return `<div class="devno"><p><b>Dein Handy ist noch nicht bereit.</b> Öffne einmal kurz Spotify, bevor das Spiel startet – solange noch kein Spiel-Song läuft, verrät das nichts. Danach zurück hierher; das Handy wird automatisch erkannt.</p>
+  <a class="wa" href="spotify:" style="background:#1ed760">Spotify öffnen</a> <button data-act="dev">Erneut prüfen</button></div>`;
 }
 const catBox=(c,extra='')=>`<div class="cat" id="catbox" style="background:${CATS[c].c}"><small>Kategorie</small><b>${esc(CATS[c].t)}</b>${extra}</div>`;
+const netDot=()=>`<span class="chip">${ui.net==='on'?'● verbunden':ui.net==='fail'?'Verbindung fehlgeschlagen':'○ verbinde …'}</span>`;
+const noteBox=r=>`<input id="n${r}" class="note" placeholder="Deine Antwort notieren (nur für dich)" autocomplete="off" aria-label="Notiz">`;
+function cardGrid(seed,i,lvl,marks,pickCat,picked){
+  const grid=gridOf(seed,i),cats=LEVELS[lvl].c,win=new Set(winLines(marks).flat()),open=pickCat&&picked==null;
+  return `<div class="bgrid ${open?'picking':''}">${grid.map((c,k)=>{const key=cats[c],m=marks.includes(k),can=open&&!m&&key===pickCat,undo=pickCat&&picked===k;
+    return `<button class="cell ${m?'x':''} ${win.has(k)?'win':''} ${can?'pick':''}" style="background:${CATS[key].c}" ${can?`data-act="mark" data-c="${k}"`:undo?`data-act="unmark" data-c="${k}"`:'tabindex="-1"'} aria-label="${esc(CATS[key].t)}${m?' – angekreuzt':''}">${esc(CATS[key].s)}</button>`}).join('')}</div>`;
+}
+const markHint=p=>p==null?`<div class="locked">Lagst du richtig? Dann tipp ein leuchtendes Feld dieser Kategorie an.<small>Ein Kreuz pro Runde</small></div>`:`<div class="locked">Kreuz gesetzt.<small>Nochmal auf das Feld tippen nimmt es zurück – bis zur nächsten Runde.</small></div>`;
+const winBanner=(names,w)=>w.length?`<div class="bingo" role="alert"><b>BINGO!</b>${esc(w.map(i=>names[i]).join(', '))}</div>`:'';
 function vShare(open){
   const grp=`Musik-Bingo! Öffne den Link, tipp auf deinen Namen und du hast deine Bingokarte: ${cardLink(null)}`;
   return `<details class="pane" ${open?'open':''}><summary>Bingokarten verschicken</summary>
-  <p class="mut" style="font-size:14px">Ein Link für eure WhatsApp-Gruppe – jeder tippt dort seinen Namen an:</p>
+  <p class="mut" style="font-size:14px">Ein Link für eure WhatsApp-Gruppe – jeder tippt dort seinen Namen an. Jeder Name lässt sich nur auf einem Handy öffnen.</p>
   <div class="share"><span>Alle Mitspieler</span><a class="wa" href="${esc(waLink(grp))}" target="_blank" rel="noopener">WhatsApp</a><button data-act="cpy" data-i="">Kopieren</button></div>
-  <p class="mut" style="font-size:14px;margin-top:14px">Oder jedem einzeln seine Karte schicken:</p>
-  ${G.names.map((n,i)=>`<div class="share"><span>${esc(n)}</span><a class="wa" href="${esc(waLink(`Hier ist deine Bingokarte für unser Musik-Bingo, ${n}: ${cardLink(i)}`))}" target="_blank" rel="noopener">WhatsApp</a><button data-act="cpy" data-i="${i}">Kopieren</button></div>`).join('')}
+  <p class="mut" style="font-size:14px;margin-top:14px">Oder jedem einzeln:</p>
+  ${G.names.map((n,i)=>i===0?'':`<div class="share"><span>${esc(n)}</span><a class="wa" href="${esc(waLink(`Hier ist deine Bingokarte für unser Musik-Bingo, ${n}: ${cardLink(i)}`))}" target="_blank" rel="noopener">WhatsApp</a><button data-act="cpy" data-i="${i}">Kopieren</button></div>`).join('')}
   ${ui.copied?'<p class="mut">Link kopiert.</p>':''}</details>`;
 }
 function vBingo(){
-  const head=`<header class="top"><div class="chips"><span class="chip on">Bingo · ${esc(LEVELS[G.level].n)}</span><span class="chip">${G.hist.length} ${G.hist.length===1?'Song':'Songs'} gespielt</span></div><button data-act="menu" aria-label="Menü" style="min-height:44px">⋯</button></header>
-  ${ui.menu?`<section class="pane" style="margin:0 0 12px"><h2>Abspielgerät</h2>${devPicker()}<p></p><button class="alt" data-act="end">${ui.confirmEnd?'Wirklich beenden?':'Spiel beenden'}</button></section>`:''}${msg()}`;
-  const hist=G.hist.length?`<details class="pane"><summary>Bisherige Songs (${G.hist.length})</summary>${G.hist.map(h=>`<div class="hist"><b>${esc(h.year)}</b> · ${esc(h.title)} – ${esc(h.artist)} <span class="mut">(${esc(CATS[h.cat].t)})</span></div>`).join('')}</details>`:'';
-  let main='';
-  if(G.phase==='spin'||ui.spinning){
-    main=`<section class="stage"><div class="ball ${ui.spinning?'spin':''}" aria-hidden="true"></div>
-    ${ui.spinning?`<div class="cat" id="catbox" style="background:var(--ink)"><small>Kategorie</small><b>…</b></div>`:`<h2>${G.hist.length?'Nächste Runde':'Los geht’s'}</h2>
-    <button class="big" data-act="spin">Discokugel drehen</button><p class="mut">${G.deck.length} Songs im Stapel</p>`}</section>`;
+  const head=`<header class="top"><div class="chips"><span class="chip on">Bingo · ${esc(LEVELS[G.level].n)}</span><span class="chip">Runde ${G.r}</span>${netDot()}</div><button data-act="menu" aria-label="Menü" style="min-height:44px">⋯</button></header>
+  ${ui.menu?`<div class="menu"><button class="alt" data-act="end">${ui.confirmEnd?'Wirklich beenden?':'Spiel beenden'}</button></div>`:''}${msg()}${winBanner(G.names,G.winners)}`;
+  let dj='';
+  if(G.phase==='idle'||ui.spinning){
+    dj=`<section class="stage"><div class="ball ${ui.spinning?'spin':''}" aria-hidden="true"></div>
+    ${ui.spinning?`<div class="cat" id="catbox" style="background:var(--ink)"><small>Kategorie</small><b>…</b></div>`:`<button class="big" data-act="spin" ${ui.device?'':'disabled'}>Discokugel drehen</button><p class="mut">${G.deck.length} Songs im Stapel</p>`}</section>
+    ${ui.device?'':devStatus()}`;
   }else if(G.phase==='listen'){
-    main=`<section class="stage">${catBox(G.cat,`<small>${esc(CATS[G.cat].d)}</small>`)}
+    dj=`<section class="stage">${catBox(G.cat,`<small>${esc(CATS[G.cat].d)}</small>`)}
     <div class="mys"><div class="ring" id="ring"><div class="disc ${ui.playing?'spin':''}"><button class="pp" data-act="toggle" aria-label="${ui.playing?'Pause':'Abspielen'}">${ui.playing?ICON.pause:ICON.play}</button></div></div><p class="secs" id="secs"></p></div>
     <div class="ctl"><button data-act="again">Nochmal</button><button data-act="other">Andere Stelle</button></div>
-    <p class="mut" style="margin-top:14px">Alle notieren ihre Antwort. Dann aufdecken.</p></section>
-    <div class="dock"><div><button class="big" data-act="breveal">Aufdecken</button></div></div>`;
+    ${cdBox(ui.cd,ui.cdDone)}</section>`;
   }else{
-    const c=G.cur;
-    main=`<section class="stage">${catBox(G.cat,`<div class="ans">${esc(answer(G.cat,c))}</div>`)}
-    <div class="reveal"><div class="yr">${esc(c.year)}</div><p><b>${esc(c.title)}</b></p><p>${esc(c.artist)}</p>
-    <a class="lnk" href="https://open.spotify.com/track/${esc(c.id)}" target="_blank" rel="noopener">In Spotify öffnen</a>
-    <div class="fix"><input id="fy" type="number" inputmode="numeric" value="${esc(c.year)}" aria-label="Jahr korrigieren"><button data-act="bfix" style="background:var(--cink);color:var(--card)">Jahr korrigieren</button></div></div>
-    <p class="mut" style="margin-top:12px">Wer richtig lag, kreuzt auf seiner Karte ein Feld „${esc(CATS[G.cat].t)}“ an.</p></section>
-    <div class="dock"><div><button class="big" data-act="bnext">Nächste Runde</button></div></div>`;
+    const t=G.cur;
+    dj=`<section class="stage">${catBox(G.cat,`<div class="ans">${esc(truthLabel(G.cat,t,G.bs))}</div>`)}
+    <div class="reveal"><div class="yr">${esc(t.year)}</div><p><b>${esc(t.title)}</b></p><p>${esc(t.artist)}</p></div></section>`;
   }
-  return head+main+vShare(!G.hist.length&&G.phase==='spin')+hist;
+  const me=`<section class="pane"><h2>Deine Karte · ${esc(G.names[0])}</h2>
+    ${G.phase!=='idle'?noteBox(G.r):''}
+    ${G.phase==='reveal'?markHint(G.picked[0]):''}
+    ${cardGrid(G.seed,0,G.level,G.marks[0],G.phase==='reveal'?G.cat:null,G.picked[0])}</section>`;
+  const players=`<details class="pane"><summary>Mitspieler (${G.names.length-1})</summary>${G.names.map((n,i)=>i===0?'':`<div class="share"><span>${esc(n)}</span><small>${G.claims[i]?'verbunden':'noch nicht geöffnet'} · ${G.marks[i].length} Kreuze</small>${G.claims[i]?`<button data-act="unclaim" data-i="${i}">Freigeben</button>`:''}</div>`).join('')}
+    <p class="mut" style="font-size:14px">„Freigeben“ nur nutzen, wenn jemand das Handy wechseln muss.</p></details>`;
+  const hist=G.hist.length?`<details class="pane"><summary>Gespielte Songs (${G.hist.length})</summary>${G.hist.map(h=>`<div class="hist"><b>${esc(h.year)}</b> · ${esc(h.title)} – ${esc(h.artist)} <span class="mut">(${esc(CATS[h.cat].t)})</span></div>`).join('')}</details>`:'';
+  const dock=G.phase==='listen'?`<div class="dock"><div><button class="big" data-act="breveal">Aufdecken</button></div></div>`:G.phase==='reveal'?`<div class="dock"><div><button class="big" data-act="bnext">Nächste Runde</button></div></div>`:'';
+  return head+dj+me+vShare(G.r===0)+players+hist+dock;
 }
-function vCard(o){
-  if(o.bad||!o.p)return `<section class="hero"><h1>Bingo</h1><p class="mut">Dieser Kartenlink ist unvollständig. Lass ihn dir nochmal schicken.</p></section>`;
-  const lv=LEVELS[o.l]||LEVELS.e;
-  if(o.i==null||!o.p[o.i])return `<section class="hero"><div class="ball" aria-hidden="true"></div><h1>Musik-Bingo</h1><p class="mut">Wer bist du?</p></section>
-    <section class="pane">${o.p.map((n,i)=>`<p><button class="big" data-act="pick" data-i="${i}">${esc(n)}</button></p>`).join('')}</section>`;
-  const grid=makeGrid(o.s+o.i*7919),key='mk_'+o.g+'_'+o.i,mk=LS.get(key,Array(25).fill(false));
-  const won=lines().filter(L=>L.every(x=>mk[x]));const winSet=new Set(won.flat());
-  return `<section class="stage" style="padding-bottom:0"><p class="who">Musik-Bingo · ${esc(lv.n)}</p><h2>${esc(o.p[o.i])}</h2></section>
-  ${won.length?`<div class="bingo" role="alert"><b>BINGO!</b>Ruf laut „Bingo!“ und zeig dem DJ deine Karte.</div>`:''}
-  <div class="bgrid">${grid.map((c,i)=>{const k=lv.c[c];return `<button class="cell ${mk[i]?'x':''} ${winSet.has(i)?'win':''}" style="background:${CATS[k].c}" data-act="cell" data-c="${i}" aria-pressed="${!!mk[i]}" aria-label="${esc(CATS[k].t)}">${esc(CATS[k].s)}</button>`}).join('')}</div>
-  <label class="f" for="note">Deine Antwort für diese Runde</label><input id="note" placeholder="z. B. 1984, Queen, vor 2000 …" autocomplete="off">
-  <section class="pane"><h2>So geht’s</h2><ol class="steps"><li>Der DJ dreht die Discokugel – sie zeigt die Kategorie.</li><li>Song hören, Antwort notieren.</li><li>Nach dem Aufdecken: Lagst du richtig, tipp ein Feld <b>dieser Kategorie</b> an. Nochmal tippen nimmt das Kreuz zurück.</li><li>Eine volle Reihe oder Spalte = Bingo!</li></ol>
-  <div class="legend">${lv.c.map(c=>`<span style="background:${CATS[c].c}">${esc(CATS[c].t)}</span>`).join('')}</div></section>`;
+function vCard(){
+  const s=PV.st;
+  if(s&&s.ended)return `<section class="hero"><h1>Spiel beendet</h1><p class="mut">Der DJ hat das Spiel beendet. Danke fürs Mitspielen!</p></section>`;
+  const head=`<section class="stage" style="padding-bottom:4px"><p class="who">Musik-Bingo${s?' · '+esc((LEVELS[s.lvl]||LEVELS.e).n):''} ${netDot()}</p>`;
+  if(ui.net==='fail')return head+`<h2>Bingo</h2></section><p class="msg">Keine Verbindung zum Spiel. Prüfe dein Internet und lade die Seite neu.</p>`;
+  if(!s)return head+`<h2>Bingo</h2></section><p class="mut" style="text-align:center">Verbinde mit dem Spiel … Falls das länger dauert: Der DJ muss das Spiel auf seinem Handy geöffnet haben.</p>`;
+  if(PV.me==null||!s.names[PV.me])return head+`<h2>Wer bist du?</h2></section><section class="pane">${s.names.map((n,i)=>i===0?'':`<p><button class="big" data-act="pick" data-i="${i}" ${s.own[i]&&s.own[i]!==hsh(myDev)?'disabled':''}>${esc(n)}${s.own[i]&&s.own[i]!==hsh(myDev)?' – vergeben':''}</button></p>`).join('')}</section>`;
+  const i=PV.me,own=s.own[i];
+  if(own&&own!==hsh(myDev))return head+`<h2>${esc(s.names[i])}</h2></section><p class="msg">Diese Karte ist schon auf einem anderen Handy geöffnet. Bitte den DJ, sie freizugeben.</p><button data-act="unpick">Anderen Namen wählen</button>`;
+  if(!own)return head+`<h2>${esc(s.names[i])}</h2></section><p class="mut" style="text-align:center">Warte auf Bestätigung durch den DJ …</p>`;
+  const marks=s.marks[i]||[],picked=s.picked?s.picked[i]:null;
+  let round='';
+  if(s.phase==='idle')round=`<p class="mut" style="text-align:center">${s.r?'Gleich geht’s weiter – der DJ dreht die Discokugel.':'Warte auf den Start – der DJ dreht gleich die Discokugel.'}</p>`;
+  else if(s.phase==='listen')round=catBox(s.cat,`<small>${esc(CATS[s.cat].d)}</small>`)+cdBox(PV.cd,PV.cdDone)+noteBox(s.r);
+  else round=catBox(s.cat,`<div class="ans">${esc(s.truth.label)}</div><small>${esc(s.truth.title)} – ${esc(s.truth.artist)} (${esc(s.truth.year)})</small>`)+noteBox(s.r)+markHint(picked);
+  return head+`<h2>${esc(s.names[i])}</h2></section>${winBanner(s.names,s.winners||[])}${round}${cardGrid(s.seed,i,s.lvl,marks,s.phase==='reveal'?s.cat:null,picked)}
+  <section class="pane"><h2>So geht’s</h2><ol class="steps"><li>Der DJ dreht die Discokugel – sie zeigt die Kategorie.</li><li>Song hören (25 Sekunden), danach bleiben 5 Sekunden zum Aufschreiben.</li><li>Der DJ deckt auf. Lagst du richtig, tippst du ein leuchtendes Feld dieser Kategorie an – ehrlich bleiben!</li><li>Eine volle Reihe oder Spalte = Bingo! Das erkennt die App selbst.</li></ol>
+  <p class="mut" style="font-size:14px">Bildschirm anlassen, damit du nichts verpasst.</p></section>`;
 }
 function render(){
-  const card=parseCard();
-  if(card){app.innerHTML=vCard(card);return}
-  app.innerHTML=(!clientId||!auth)?vSetup():(!G?vLobby():(G.mode==='bingo'?vBingo():(G.phase==='win'?vWin():vGame())));
-  drawRing();
+  const keep={};document.querySelectorAll('#app input[id]').forEach(e=>{if(e.type!=='checkbox')keep[e.id]=e.value});
+  const foc=document.activeElement&&document.activeElement.id;
+  app.innerHTML=parseCard()?vCard():(!clientId||!auth)?vSetup():(!G?vLobby():(G.mode==='bingo'?vBingo():(G.phase==='win'?vWin():vGame())));
+  for(const k in keep){const e=document.getElementById(k);if(e&&keep[k]!=='')e.value=keep[k]}
+  if(foc){const e=document.getElementById(foc);if(e&&e.tagName==='INPUT')e.focus({preventScroll:true})}
+  if(G)drawRing();
 }
 
 /* ---------- Ereignisse ---------- */
 app.addEventListener('input',e=>{
   const t=e.target;
   if(t.id==='cid'){clientId=t.value.trim();LS.set('cid',clientId)}
+  if(t.id==='hn'){ui.host=t.value;LS.set('host',ui.host)}
   if(t.dataset.pl!=null){ui.players[+t.dataset.pl]=t.value;LS.set('players',ui.players)}
   if(t.id==='tg'){ui.target=Math.max(3,Math.min(30,+t.value||10));LS.set('target',ui.target)}
   if(t.id==='sn'){ui.snip=Math.max(5,Math.min(60,+t.value||25));LS.set('snip',ui.snip)}
@@ -477,10 +595,10 @@ app.addEventListener('input',e=>{
 app.addEventListener('change',e=>{
   const t=e.target;
   if(t.dataset.sel!=null){const id=t.dataset.sel;ui.sel=t.checked?[...new Set([...ui.sel,id])]:ui.sel.filter(x=>x!==id);LS.set('sel',ui.sel)}
-  if(t.id==='dev'){ui.device=t.value;LS.set('device',ui.device)}
 });
 app.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b)return;
+  unlockAudio();
   if(b.dataset.slot!=null){G.slot=+b.dataset.slot;save();render();return}
   const a=b.dataset.act;
   try{
@@ -490,8 +608,7 @@ app.addEventListener('click',async e=>{
     else if(a==='addp'){ui.players.push('Spieler '+(ui.players.length+1));LS.set('players',ui.players);render()}
     else if(a==='rmp'){ui.players.splice(+b.dataset.i,1);LS.set('players',ui.players);render()}
     else if(a==='reload'){ui.msg='';ui.playlists=null;await loadPlaylists()}
-    else if(a==='dev'){ui.msg='';await findDevices();if(!ui.devices.length)ui.msg='Kein Gerät gefunden. Spotify-App auf dem Handy öffnen, kurz etwas abspielen und pausieren, dann erneut suchen.';render()}
-    else if(a==='pickdev'){ui.device=b.dataset.id;LS.set('device',ui.device);ui.msg='';render()}
+    else if(a==='dev'){ui.msg='';await findDevices();if(!ui.device)ui.msg='Noch kein Handy gefunden. Spotify-App öffnen, kurz warten, zurückkommen.';render()}
     else if(a==='start')await startGame();
     else if(a==='draw')draw();
     else if(a==='toggle'){ui.playing?pause():playSnip(false)}
@@ -501,22 +618,31 @@ app.addEventListener('click',async e=>{
     else if(a==='fix')fixYear(parseInt($('#fy').value,10));
     else if(a==='next')next();
     else if(a==='menu'){ui.menu=!ui.menu;ui.confirmEnd=false;render()}
-    else if(a==='end'){if(!ui.confirmEnd){ui.confirmEnd=true;return render()}pause();G=null;LS.del('game');ui.menu=false;ui.confirmEnd=false;render()}
+    else if(a==='end'){if(!ui.confirmEnd){ui.confirmEnd=true;return render()}pause();if(G&&G.mode==='bingo'&&mq){mq.publish('zeitstrahl-bingo/'+G.gid+'/state',JSON.stringify({ended:true}),{qos:1,retain:true});setTimeout(()=>{try{mq.end()}catch(e){}},1500)}G=null;LS.del('game');ui.menu=false;ui.confirmEnd=false;render()}
     else if(a==='new'){G=null;LS.del('game');render()}
     else if(a==='mode'){ui.mode=b.dataset.m;LS.set('mode',ui.mode);ui.msg='';render()}
     else if(a==='level'){ui.level=b.dataset.l;LS.set('level',ui.level);render()}
     else if(a==='spin')spin();
     else if(a==='breveal')bReveal();
-    else if(a==='bnext'){G.phase='spin';G.cur=null;G.cat=null;save();render();window.scrollTo(0,0)}
-    else if(a==='bfix')bFix(parseInt($('#fy').value,10));
+    else if(a==='bnext')bNext();
+    else if(a==='unclaim'){delete G.claims[+b.dataset.i];hsave();render()}
     else if(a==='cpy'){const i=b.dataset.i===''?null:+b.dataset.i;try{await navigator.clipboard.writeText(cardLink(i));ui.copied=true}catch(err){ui.msg='Kopieren nicht möglich: '+cardLink(i)}render()}
-    else if(a==='pick'){location.hash=location.hash.split('&i=')[0]+'&i='+b.dataset.i}
-    else if(a==='cell'){const o=parseCard();const key='mk_'+o.g+'_'+o.i;const mk=LS.get(key,Array(25).fill(false));const i=+b.dataset.c;mk[i]=!mk[i];LS.set(key,mk);render()}
+    else if(a==='mark'||a==='unmark'){const c=+b.dataset.c,un=a==='unmark';if(parseCard()){const s=PV.st;if(s&&s.phase==='reveal')pubIn({k:a,i:PV.me,d:myDev,r:s.r,c})}else doMark(0,c,G.r,un)}
+    else if(a==='pick'){PV.me=+b.dataset.i;LS.set('me_'+PV.gid,PV.me);pJoin();render()}
+    else if(a==='unpick'){PV.me=null;LS.del('me_'+PV.gid);render()}
   }catch(err){ui.msg=err.message;ui.busy=false;render()}
 });
 
-addEventListener('hashchange',()=>{render();window.scrollTo(0,0)});
-(async()=>{if(parseCard())return render();await handleRedirect();if(G&&G.phase==='listen')ui.playing=false;render()})();
+addEventListener('hashchange',()=>location.reload());
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!parseCard()&&auth&&!ui.device)findDevices().then(render).catch(()=>{})});
+(async()=>{
+  const pc=parseCard();
+  if(pc){PV.gid=pc.gid;PV.me=pc.i!=null?pc.i:LS.get('me_'+pc.gid,null);if(pc.i!=null)LS.set('me_'+pc.gid,pc.i);render();connect(pc.gid,'player');return}
+  await handleRedirect();if(G&&G.phase==='listen')ui.playing=false;
+  if(G&&G.mode==='bingo')connect(G.gid,'host');
+  render();
+  if(auth&&clientId)findDevices().then(render).catch(()=>{});
+})();
 }
 </script>
 </body>
