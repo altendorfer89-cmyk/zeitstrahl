@@ -257,7 +257,8 @@ async function playSnip(fresh,retry=true,ready=null){
   try{
     if(ready){const r=await ready.prep;if(r instanceof Error)throw r}else await prepare(t.uri,G.pos,tok);
     if(tok!==playTok){ui.loading=false;return}
-    await api('/me/player/play?device_id='+encodeURIComponent(ui.device),{method:'PUT'});
+    try{await api('/me/player/play?device_id='+encodeURIComponent(ui.device),{method:'PUT'})}
+    catch(e){const st=await api('/me/player').catch(()=>null);if(!(st&&st.is_playing&&st.item&&st.item.uri===t.uri))throw e}
     ui.loading=false;
     endAt=Date.now()+G.snip*1000;ui.playing=true;
     tEnd=setTimeout(snipEnd,G.snip*1000);tTick=setInterval(drawRing,200);
@@ -268,17 +269,32 @@ async function playSnip(fresh,retry=true,ready=null){
   }
   render();
 }
+function stopTimers(){clearTimeout(tEnd);clearInterval(tTick);tEnd=tTick=null;if(typeof preI!=='undefined'&&preI){clearInterval(preI);preI=null;ui.pre=0}if(typeof stopCd==='function')stopCd()}
+async function hardPause(){
+  if(!ui.device)return;const id=encodeURIComponent(ui.device);
+  for(let k=0;k<4;k++){
+    try{await api('/me/player/pause?device_id='+id,{method:'PUT'})}catch(e){}
+    await sleep(400);
+    const st=await api('/me/player').catch(()=>null);
+    if(!st||!st.is_playing)return;
+  }
+}
 async function pause(){
   const was=ui.playing;stopTimers();ui.playing=false;render();
-  if(was&&ui.device)try{await api('/me/player/pause?device_id='+encodeURIComponent(ui.device),{method:'PUT'})}catch(e){}
+  if(was)await hardPause();
 }
+/* Sicherheitsnetz: falls ein Timer ausfällt, spätestens 1,5 s nach Ablauf stoppen */
+setInterval(()=>{if(ui.playing&&Date.now()>endAt+1500)snipEnd()},1000);
+/* Bildschirm wach halten, damit das Handy während der Runde nicht sperrt und die Timer weiterlaufen */
+let wl=null;
+async function keepAwake(){try{if('wakeLock' in navigator&&!wl&&!document.hidden){wl=await navigator.wakeLock.request('screen');wl.addEventListener('release',()=>{wl=null})}}catch(e){}}
 function drawRing(){
   const el=document.getElementById('ring');if(!el)return;
   const left=Math.max(0,endAt-Date.now());const p=ui.playing?1-left/(G.snip*1000):0;
   el.style.setProperty('--p',p.toFixed(3));
   const s=document.getElementById('secs');if(s)s.textContent=ui.loading?'Lädt …':ui.playing?Math.ceil(left/1000)+' s':G.snip+' s Ausschnitt';
 }
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&ui.playing&&Date.now()>=endAt)pause()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)return;if(ui.playing&&Date.now()>=endAt)snipEnd();if(G||parseCard())keepAwake()});
 
 /* ---------- Spiellogik ---------- */
 const sortIn=(cards,c)=>{cards.push(c);cards.sort((a,b)=>a.year-b.year)};
@@ -636,7 +652,7 @@ app.addEventListener('change',e=>{
 });
 app.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b)return;
-  unlockAudio();
+  unlockAudio();if(G||parseCard())keepAwake();
   if(b.dataset.slot!=null){G.slot=+b.dataset.slot;save();render();return}
   const a=b.dataset.act;
   try{
