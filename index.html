@@ -207,7 +207,8 @@ async function buildDeck(){
 async function findDevices(){
   const j=await api('/me/player/devices');ui.devices=(j&&j.devices)||[];
   const keep=ui.devices.find(d=>d.id===ui.device);
-  const d=keep||ui.devices.find(d=>d.is_active)||ui.devices.find(d=>d.type==='Smartphone')||ui.devices[0];
+  const ph=ui.devices.filter(d=>d.type==='Smartphone');
+  const d=keep||ph.find(d=>d.is_active)||ph[0]||ui.devices.find(d=>d.is_active)||ui.devices[0];
   ui.device=d?d.id:null;LS.set('device',ui.device);
 }
 let tEnd=null,tTick=null,endAt=0;
@@ -355,8 +356,7 @@ function vLobby(){
   <p class="mut" style="font-size:14px">Nur eigene Playlists funktionieren. Tipp: Songs aus einer fremden Playlist in eine eigene kopieren.</p>
   <button data-act="reload">Playlists neu laden</button></section>
   <section class="pane"><h2>Abspielgerät</h2>
-  ${ui.devices.length?`<select id="dev">${ui.devices.map(d=>`<option value="${esc(d.id)}" ${d.id===ui.device?'selected':''}>${esc(d.name)} (${esc(d.type)})</option>`).join('')}</select>`:'<p class="mut">Kein Gerät gefunden – öffne kurz die Spotify-App auf diesem Handy und tippe dann auf „Suchen“.</p>'}
-  <p></p><button data-act="dev">Geräte suchen</button></section>
+  ${devPicker()}</section>
   <div class="dock"><div><button class="big" data-act="start" ${ui.busy?'disabled':''}>${ui.busy?'Lädt …':'Spiel starten'}</button>
   <p style="text-align:center;margin:6px 0 0"><button data-act="logout" style="min-height:36px;background:none;color:var(--mut);font-weight:600">Von Spotify abmelden</button></p></div></div>`;
 }
@@ -373,7 +373,7 @@ function timeline(p,slots,hl){
 function top(){
   return `<header class="top"><div class="chips">${G.players.map((p,i)=>`<span class="chip ${i===G.turn&&G.phase!=='win'?'on':''}">${esc(p.name)} · ${p.cards.length}/${G.target}</span>`).join('')}</div>
   <button data-act="menu" aria-label="Menü" style="min-height:44px">⋯</button></header>
-  ${ui.menu?`<div class="menu"><button data-act="dev">Gerät neu suchen</button><button class="alt" data-act="end">${ui.confirmEnd?'Wirklich beenden?':'Spiel beenden'}</button></div>`:''}${msg()}`;
+  ${ui.menu?`<section class="pane" style="margin:0 0 12px"><h2>Abspielgerät</h2>${devPicker()}<p></p><button class="alt" data-act="end">${ui.confirmEnd?'Wirklich beenden?':'Spiel beenden'}</button></section>`:''}${msg()}`;
 }
 function vGame(){
   const p=P();
@@ -401,6 +401,14 @@ function vWin(){
   ${G.players.map(p=>`<section class="pane"><h2>${esc(p.name)} · ${p.cards.length} Karten</h2><div class="tl">${p.cards.map(c=>card(c)).join('')}</div></section>`).join('')}
   <div class="dock"><div><button class="big" data-act="new">Neues Spiel</button></div></div>`;
 }
+const DT={Smartphone:'Handy',Computer:'Computer',Speaker:'Lautsprecher',TV:'Fernseher',Tablet:'Tablet',CastVideo:'Chromecast',CastAudio:'Chromecast',GameConsole:'Konsole',Automobile:'Auto'};
+function devPicker(){
+  const cur=ui.devices.find(d=>d.id===ui.device);
+  return `${ui.devices.length?ui.devices.map(d=>`<button class="share" data-act="pickdev" data-id="${esc(d.id)}" style="width:100%;background:${d.id===ui.device?'var(--card)':'var(--line)'};color:${d.id===ui.device?'var(--cink)':'var(--ink)'};border-radius:12px;margin-bottom:6px;padding:10px 14px;text-align:left"><span>${esc(d.name)}</span><small>${esc(DT[d.type]||d.type)}${d.is_active?' · aktiv':''}${d.id===ui.device?' ✓':''}</small></button>`).join(''):''}
+  ${!ui.devices.some(d=>d.type==='Smartphone')?'<p class="mut" style="font-size:14px">Dein Handy fehlt? Öffne die Spotify-App auf dem Handy, spiel kurz etwas ab, pausiere und tippe dann auf „Geräte suchen“.</p>':''}
+  ${ui.devices.length&&!cur?'<p class="mut" style="font-size:14px">Bitte ein Gerät antippen.</p>':''}
+  <button data-act="dev">Geräte suchen</button>`;
+}
 const catBox=(c,extra='')=>`<div class="cat" id="catbox" style="background:${CATS[c].c}"><small>Kategorie</small><b>${esc(CATS[c].t)}</b>${extra}</div>`;
 function vShare(open){
   const grp=`Musik-Bingo! Öffne den Link, tipp auf deinen Namen und du hast deine Bingokarte: ${cardLink(null)}`;
@@ -413,7 +421,7 @@ function vShare(open){
 }
 function vBingo(){
   const head=`<header class="top"><div class="chips"><span class="chip on">Bingo · ${esc(LEVELS[G.level].n)}</span><span class="chip">${G.hist.length} ${G.hist.length===1?'Song':'Songs'} gespielt</span></div><button data-act="menu" aria-label="Menü" style="min-height:44px">⋯</button></header>
-  ${ui.menu?`<div class="menu"><button data-act="dev">Gerät neu suchen</button><button class="alt" data-act="end">${ui.confirmEnd?'Wirklich beenden?':'Spiel beenden'}</button></div>`:''}${msg()}`;
+  ${ui.menu?`<section class="pane" style="margin:0 0 12px"><h2>Abspielgerät</h2>${devPicker()}<p></p><button class="alt" data-act="end">${ui.confirmEnd?'Wirklich beenden?':'Spiel beenden'}</button></section>`:''}${msg()}`;
   const hist=G.hist.length?`<details class="pane"><summary>Bisherige Songs (${G.hist.length})</summary>${G.hist.map(h=>`<div class="hist"><b>${esc(h.year)}</b> · ${esc(h.title)} – ${esc(h.artist)} <span class="mut">(${esc(CATS[h.cat].t)})</span></div>`).join('')}</details>`:'';
   let main='';
   if(G.phase==='spin'||ui.spinning){
@@ -482,7 +490,8 @@ app.addEventListener('click',async e=>{
     else if(a==='addp'){ui.players.push('Spieler '+(ui.players.length+1));LS.set('players',ui.players);render()}
     else if(a==='rmp'){ui.players.splice(+b.dataset.i,1);LS.set('players',ui.players);render()}
     else if(a==='reload'){ui.msg='';ui.playlists=null;await loadPlaylists()}
-    else if(a==='dev'){ui.msg='';await findDevices();if(!ui.devices.length)ui.msg='Kein Gerät gefunden. Spotify-App öffnen, kurz etwas abspielen, dann erneut suchen.';ui.menu=false;render()}
+    else if(a==='dev'){ui.msg='';await findDevices();if(!ui.devices.length)ui.msg='Kein Gerät gefunden. Spotify-App auf dem Handy öffnen, kurz etwas abspielen und pausieren, dann erneut suchen.';render()}
+    else if(a==='pickdev'){ui.device=b.dataset.id;LS.set('device',ui.device);ui.msg='';render()}
     else if(a==='start')await startGame();
     else if(a==='draw')draw();
     else if(a==='toggle'){ui.playing?pause():playSnip(false)}
